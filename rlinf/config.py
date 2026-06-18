@@ -909,10 +909,11 @@ def validate_embodied_cfg(cfg):
     if not only_eval and (
         cfg.algorithm.loss_type == "actor_critic"
         or cfg.algorithm.loss_type == "decoupled_actor_critic"
+        or cfg.algorithm.loss_type == "policyflow"
     ):
         add_value_head = cfg.actor.model.get("add_value_head", False)
         assert add_value_head, (
-            f"When using PPO algorithm (algorithm.loss_type='actor_critic'), "
+            f"When using PPO algorithm (algorithm.loss_type='{cfg.algorithm.loss_type}'), "
             f"actor.model.add_value_head must be True. "
             f"Current value: {add_value_head}"
         )

@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import math
 from typing import Callable, Optional
 
 import torch
@@ -459,3 +460,125 @@ def compute_grpo_actor_loss_fn(**kwargs) -> tuple[torch.Tensor, dict]:
     metrics_data.update(actor_metrics_data)
 
     return actor_loss, metrics_data
+
+
+@register_policy_loss("policyflow")
+def compute_policyflow_loss(
+    v_theta: torch.Tensor,
+    v_hat: torch.Tensor,
+    z: torch.Tensor,
+    phi1_hat: torch.Tensor,
+    action: torch.Tensor,
+    timesteps: torch.Tensor,
+    advantages: torch.Tensor,
+    loss_mask: Optional[torch.Tensor] = None,
+    clip_ratio_low: float = 0.2,
+    clip_ratio_high: float = 0.2,
+    w_b: float = 0.0,
+    w_g: float = 0.0,
+    sigma: float = 0.02,
+    dt: float = 0.1,
+    **kwargs,
+) -> tuple[torch.Tensor, dict]:
+    """Compute PolicyFlow actor loss with velocity-based importance ratio.
+
+    PolicyFlow (ICLR 2026) avoids computing log-likelihoods by approximating
+    the importance ratio through velocity field variations along a linear
+    interpolation path x_t = (1-t)*z + t*phi1_hat.
+
+    Args:
+        v_theta: Current velocity at interpolation point. Shape: [B, C, D]
+        v_hat: Reference velocity at interpolation point. Shape: [B, C, D]
+        z: Initial noise (chain[:,0]). Shape: [B, C, D]
+        phi1_hat: Reference flow output (chain[:,-1]). Shape: [B, C, D]
+        action: Executed action (or model_action). Shape: [B, C, D]
+        timesteps: Sampled t in [0, 1). Shape: [B]
+        advantages: GAE advantages. Shape: [B] or [B, 1]
+        loss_mask: Mask for valid entries. Shape: [B] or [B, C, 1]
+        clip_ratio_low: Lower PPO clip ratio.
+        clip_ratio_high: Upper PPO clip ratio.
+        w_b: Brownian regularizer weight.
+        w_g: Gaussian entropy weight.
+        sigma: Noise std for the action distribution.
+        dt: Effective timestep size (approx 1/num_steps).
+
+    Returns:
+        Tuple[torch.Tensor, dict]: (loss, metrics_dict)
+    """
+    B = v_theta.shape[0]
+
+    # --- 1. interpolation point x_t = (1-t)*z + t*phi1_hat ---
+    t_bc = timesteps.view(B, *([1] * (v_theta.ndim - 1)))  # [B, 1, 1, ...]
+    x_t = (1.0 - t_bc) * z + t_bc * phi1_hat
+
+    # --- 2. velocity difference ---
+    delta_v = v_theta - v_hat  # [B, C, D]
+
+    # --- 3. importance ratio (Eq. 13) ---
+    # shift in flow output predicted by velocity difference
+    shift = delta_v * (1.0 - t_bc) * dt  # [B, C, D]
+    # noise residual = action - reference flow output
+    noise_residual = action - phi1_hat  # [B, C, D]
+
+    sigma_sq = sigma * sigma
+    # log ratio via Gaussian densities
+    log_rho = -0.5 * (
+        ((noise_residual - shift) ** 2 / sigma_sq).sum(dim=(-2, -1))
+        - ((noise_residual**2 / sigma_sq).sum(dim=(-2, -1)))
+    )  # [B]
+    rho = torch.exp(log_rho)  # [B]
+
+    # --- 4. PPO clipped surrogate ---
+    # expand advantages to [B]
+    adv = advantages.view(-1) if advantages.dim() > 1 else advantages
+    if adv.shape[0] != B:
+        adv = adv.expand(B)
+
+    ratio = rho
+    clipped_ratio = torch.clamp(ratio, 1.0 - clip_ratio_low, 1.0 + clip_ratio_high)
+    pg_loss = -torch.min(adv * ratio, adv * clipped_ratio)  # [B]
+
+    # --- 5. Brownian regularizer (Eq. 15-16) ---
+    # eta_t = (1-t)*v_theta - (x_t - t*v_hat)
+    if w_b > 0:
+        eta_t = (1.0 - t_bc) * v_theta - (x_t - t_bc * v_hat)  # [B, C, D]
+        brownian_loss = -w_b * (eta_t**2).sum(dim=(-2, -1))  # [B]
+    else:
+        brownian_loss = torch.zeros(B, device=v_theta.device)
+
+    # --- 6. Gaussian entropy (Eq. 15) ---
+    if w_g > 0:
+        # aggregate over action dimensions
+        entropy = (w_g / 2.0) * math.log(2.0 * math.pi * math.e * sigma_sq)
+        gaussian_entropy = -w_g * entropy
+        gaussian_entropy = gaussian_entropy.expand(B).to(v_theta.device)
+    else:
+        gaussian_entropy = torch.zeros(B, device=v_theta.device)
+
+    # --- 7. aggregate loss ---
+    total_loss = pg_loss + brownian_loss + gaussian_entropy
+
+    if loss_mask is not None:
+        mask = loss_mask.view(-1)
+        if mask.shape[0] != B:
+            mask = mask[:B]
+        total_loss = masked_mean(total_loss, mask)
+    else:
+        total_loss = total_loss.mean()
+
+    # --- 8. metrics ---
+    with torch.no_grad():
+        clip_frac = ((ratio < 1.0 - clip_ratio_low) | (ratio > 1.0 + clip_ratio_high)).float().mean()
+        delta_v_norm = delta_v.norm(dim=(-2, -1)).mean()
+        metrics_data = {
+            "actor/policyflow_loss": total_loss.detach(),
+            "actor/pg_loss": pg_loss.mean().detach(),
+            "actor/brownian_loss": brownian_loss.mean().detach(),
+            "actor/gaussian_entropy": gaussian_entropy.mean().detach(),
+            "actor/ratio": ratio.mean().detach(),
+            "actor/clip_fraction": clip_frac.detach(),
+            "actor/delta_v_norm": delta_v_norm.detach(),
+            "actor/timestep_mean": timesteps.float().mean().detach(),
+        }
+
+    return total_loss, metrics_data

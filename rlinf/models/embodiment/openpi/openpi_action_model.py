@@ -327,6 +327,8 @@ class OpenPi0ForRLActionPrediction(PI0Pytorch, BasePolicy):
             return self.default_forward(**kwargs)
         elif forward_type == ForwardType.NFT:
             return self.nft_forward(**kwargs)
+        elif forward_type == ForwardType.POLICYFLOW:
+            return self.policyflow_forward(**kwargs)
         elif forward_type == ForwardType.SAC:
             return self.sac_forward(**kwargs)
         elif forward_type == ForwardType.SAC_Q:
@@ -494,6 +496,53 @@ class OpenPi0ForRLActionPrediction(PI0Pytorch, BasePolicy):
         v_theta = v_theta[:, : self.config.action_chunk, :]
         # result
         result: dict[str, Any] = {"v_theta": v_theta, "x_t": x_t, "timesteps": t}
+        if compute_values and self.config.add_value_head:
+            result["values"] = self._compute_value_from_suffix(suffix_out)[:, None]
+        return result
+
+    def policyflow_forward(
+        self,
+        forward_inputs: dict[str, torch.Tensor],
+        **kwargs,
+    ) -> dict[str, Any]:
+        """Compute current velocity v_theta at interpolation points for PolicyFlow loss.
+
+        PolicyFlow evaluates velocity at x_t = (1-t)*z + t*phi1_hat where z is
+        the initial noise and phi1_hat is the reference flow output.  The
+        reference velocity v_hat at the same interpolation point is pre-computed
+        by the worker (via _recompute_v_old) and stored in forward_inputs so
+        the loss can compute the velocity difference.
+        """
+        observation = self.input_transform(forward_inputs, transpose=False)
+        observation = _model.Observation.from_dict(observation)
+        images, img_masks, lang_tokens, lang_masks, state = (
+            self._preprocess_observation(observation, train=False)
+        )
+        device = next(self.parameters()).device
+        images = [img.to(device) for img in images]
+        img_masks = [m.to(device) for m in img_masks]
+        state = state.to(device)
+
+        # interpolation inputs (pre-computed by the worker)
+        pf_inputs = kwargs["policyflow_inputs"]
+        x_t = pf_inputs["x_t"].to(device)
+        t = pf_inputs["timesteps"].to(device)
+
+        # get current v_theta at (x_t, t)
+        _, prefix_pad_masks, past_key_values = self._build_prefix_cache(
+            images, img_masks, lang_tokens, lang_masks
+        )
+        compute_values = kwargs.get("compute_values", False)
+        v_theta, suffix_out = self.get_velocity(
+            state, x_t, t, prefix_pad_masks, past_key_values
+        )
+        v_theta = v_theta[:, : self.config.action_chunk, :]
+
+        result: dict[str, Any] = {
+            "v_theta": v_theta,
+            "x_t": x_t,
+            "timesteps": t,
+        }
         if compute_values and self.config.add_value_head:
             result["values"] = self._compute_value_from_suffix(suffix_out)[:, None]
         return result

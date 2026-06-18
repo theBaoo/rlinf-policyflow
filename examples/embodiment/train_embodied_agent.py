@@ -71,6 +71,16 @@ def main(cfg) -> None:
         from rlinf.workers.actor.fsdp_nft_policy_worker import EmbodiedNFTFSDPPolicy
 
         actor_worker_cls = EmbodiedNFTFSDPPolicy
+    elif cfg.algorithm.loss_type == "policyflow":
+        if use_training_pipeline:
+            raise ValueError(
+                "runner.use_training_pipeline=True is not supported for policyflow."
+            )
+        from rlinf.workers.actor.fsdp_policyflow_actor import (
+            EmbodiedPolicyFlowFSDPActor,
+        )
+
+        actor_worker_cls = EmbodiedPolicyFlowFSDPActor
     else:
         if use_training_pipeline:
             from rlinf.workers.actor.fsdp_actor_worker_pipeline import (
