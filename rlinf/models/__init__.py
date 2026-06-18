@@ -106,6 +106,11 @@ def _register_builtin_models():
 
         return get_model(cfg, torch_dtype)
 
+    def _build_smolvla(cfg: DictConfig, torch_dtype):
+        from rlinf.models.embodiment.smolvla import get_model
+
+        return get_model(cfg, torch_dtype)
+
     def _build_dreamzero(cfg: DictConfig, torch_dtype):
         from rlinf.models.embodiment.dreamzero import get_model
 
@@ -200,6 +205,12 @@ def _register_builtin_models():
     register_model(
         SupportedModel.STARVLA.value,
         _build_starvla,
+        category="embodied",
+        force=True,
+    )
+    register_model(
+        SupportedModel.SMOLVLA.value,
+        _build_smolvla,
         category="embodied",
         force=True,
     )
