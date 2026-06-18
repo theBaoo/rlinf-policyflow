@@ -31,7 +31,7 @@ def get_model(cfg: DictConfig, torch_dtype=None):
         SmolVLAForRLActionPrediction instance with loaded weights and processor.
     """
     import safetensors
-    from lerobot.policies.smolvla.processor_smolvla import (
+    from rlinf.models.embodiment.smolvla.processor_smolvla import (
         make_smolvla_pre_post_processors,
     )
 

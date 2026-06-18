@@ -21,18 +21,18 @@ from typing import Any, Literal
 import torch
 import torch.nn.functional as F
 
-from lerobot.policies.smolvla.configuration_smolvla import SmolVLAConfig
-from lerobot.policies.smolvla.modeling_smolvla import (
-    VLAFlowMatching,
-    make_att_2d_masks,
-    pad_vector,
-    resize_with_pad,
-)
-from lerobot.utils.constants import (
+from rlinf.models.embodiment.smolvla.configuration_smolvla import SmolVLAConfig
+from rlinf.models.embodiment.smolvla.constants import (
     ACTION,
     OBS_LANGUAGE_ATTENTION_MASK,
     OBS_LANGUAGE_TOKENS,
     OBS_STATE,
+)
+from rlinf.models.embodiment.smolvla.modeling_smolvla import (
+    VLAFlowMatching,
+    make_att_2d_masks,
+    pad_vector,
+    resize_with_pad,
 )
 
 from rlinf.models.embodiment.base_policy import BasePolicy, ForwardType
@@ -321,7 +321,7 @@ class SmolVLAForRLActionPrediction(VLAFlowMatching, BasePolicy):
 
         raw_actions = outputs["actions"]
         actions = raw_actions[:, : self.config.n_action_steps, :]
-        original_action_dim = self.config.action_feature.shape[0]
+        original_action_dim = self.config.action_env_dim
         actions = actions[:, :, :original_action_dim]
 
         # postprocess
